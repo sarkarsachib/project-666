@@ -15,6 +15,7 @@ pub struct PacketHeader {
     pub sequence: u32,
     pub timestamp_ms: u64,
     pub checksum: u32,
+    pub reserved: u32, // Padding to make 32 bytes
 }
 
 /// Complete packet
@@ -132,6 +133,7 @@ impl PacketHeader {
             sequence: 0,
             timestamp_ms: now,
             checksum: 0,
+            reserved: 0,
         }
     }
 
@@ -163,6 +165,9 @@ impl PacketHeader {
         // Checksum (4 bytes, big-endian)
         bytes.extend_from_slice(&self.checksum.to_be_bytes());
         
+        // Reserved padding (4 bytes, big-endian)
+        bytes.extend_from_slice(&self.reserved.to_be_bytes());
+        
         bytes
     }
 
@@ -185,6 +190,7 @@ impl PacketHeader {
             data[20], data[21], data[22], data[23]
         ]);
         let checksum = u32::from_be_bytes([data[24], data[25], data[26], data[27]]);
+        let reserved = u32::from_be_bytes([data[28], data[29], data[30], data[31]]);
 
         Ok(PacketHeader {
             magic,
@@ -195,6 +201,7 @@ impl PacketHeader {
             sequence,
             timestamp_ms,
             checksum,
+            reserved,
         })
     }
 }
@@ -231,17 +238,29 @@ impl Packet {
 
     /// Verify checksum
     pub fn verify_checksum(&self) -> bool {
-        // Serialize without checksum
+        // Rebuild exactly as `serialize` does: header with a zeroed checksum,
+        // payload, then the length footer covering header + payload + footer.
         let mut data = self.header.serialize();
         data[24..28].copy_from_slice(&[0, 0, 0, 0]); // Zero out checksum
         data.extend_from_slice(&self.payload);
-        
-        // Add length footer
+
         let length = (data.len() + 4) as u32;
         data.extend_from_slice(&length.to_be_bytes());
-        
+
         let calculated = Self::calculate_checksum(&data);
         calculated == self.header.checksum
+    }
+
+    /// Verify a raw serialized packet buffer, including its length footer.
+    fn verify_raw(data: &[u8]) -> bool {
+        if data.len() < 36 {
+            return false;
+        }
+        let stored = u32::from_be_bytes([data[24], data[25], data[26], data[27]]);
+
+        let mut copy = data.to_vec();
+        copy[24..28].copy_from_slice(&[0, 0, 0, 0]);
+        Self::calculate_checksum(&copy) == stored
     }
 
     /// Serialize packet to bytes
@@ -256,8 +275,8 @@ impl Packet {
         // Add payload
         data.extend_from_slice(&self.payload);
         
-        // Add length footer
-        let length = (data.len() + 8) as u32; // +8 for checksum and length
+        // Add length footer (header + payload + footer)
+        let length = (data.len() + 4) as u32;
         data.extend_from_slice(&length.to_be_bytes());
         
         // Calculate checksum over everything
@@ -287,17 +306,16 @@ impl Packet {
         let footer_start = data.len().saturating_sub(4);
         let payload = data[32..footer_start].to_vec();
 
-        let packet = Packet {
-            header,
-            payload,
-        };
-
-        // Verify checksum
-        if !packet.verify_checksum() {
+        // Verify the checksum over the raw bytes, so a corrupted footer is
+        // detected too, not only a corrupted header or payload.
+        if !Self::verify_raw(data) {
             return Err(NetworkError::ChecksumMismatch);
         }
 
-        Ok(packet)
+        Ok(Packet {
+            header,
+            payload,
+        })
     }
 }
 

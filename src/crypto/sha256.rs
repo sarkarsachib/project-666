@@ -3,7 +3,7 @@
 //! Implementation of SHA-256 as specified in FIPS 180-4.
 //! This is a cryptographic hash function producing a 256-bit digest.
 
-use crate::crypto::utils::{rotl32, u32_to_big_endian};
+use crate::crypto::utils::{rotr32, u32_to_big_endian};
 
 /// SHA-256 hash function context
 pub struct Sha256 {
@@ -54,11 +54,19 @@ impl Sha256 {
 
     /// Finalize the hash and return the digest
     pub fn finalize(&mut self) -> [u8; 32] {
-        // Append bit '1' to message
+        let bit_len = self.total_len * 8;
+
+        // If the buffer is exactly full, flush it before padding.
+        if self.buffer_len == 64 {
+            self.process_block();
+            self.buffer_len = 0;
+        }
+
+        // Append the mandatory 0x80 byte.
         self.buffer[self.buffer_len] = 0x80;
         self.buffer_len += 1;
 
-        // Pad with zeros and append length
+        // Pad with zeros, flushing a block when it fills.
         if self.buffer_len > 56 {
             while self.buffer_len < 64 {
                 self.buffer[self.buffer_len] = 0;
@@ -73,13 +81,8 @@ impl Sha256 {
             self.buffer_len += 1;
         }
 
-        // Append length in bits as big-endian 64-bit integer
-        let len_bits = self.total_len * 8;
-        let len_bytes = u32_to_big_endian((len_bits >> 32) as u32);
-        self.buffer[56..60].copy_from_slice(&len_bytes);
-        let len_bytes = u32_to_big_endian(len_bits as u32);
-        self.buffer[60..64].copy_from_slice(&len_bytes);
-
+        // Append the length in bits as a big-endian 64-bit integer.
+        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
         self.process_block();
 
         // Output digest
@@ -102,11 +105,11 @@ impl Sha256 {
         }
 
         for i in 16..64 {
-            let s0 = rotl32(w[i - 15], 7)
-                ^ rotl32(w[i - 15], 18)
+            let s0 = rotr32(w[i - 15], 7)
+                ^ rotr32(w[i - 15], 18)
                 ^ (w[i - 15] >> 3);
-            let s1 = rotl32(w[i - 2], 17)
-                ^ rotl32(w[i - 2], 19)
+            let s1 = rotr32(w[i - 2], 17)
+                ^ rotr32(w[i - 2], 19)
                 ^ (w[i - 2] >> 10);
             w[i] = w[i - 16]
                 .wrapping_add(s0)
@@ -126,7 +129,7 @@ impl Sha256 {
 
         // Compression function
         for i in 0..64 {
-            let s1 = rotl32(e, 6) ^ rotl32(e, 11) ^ rotl32(e, 25);
+            let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
             let ch = (e & f) ^ (!e & g);
             let t1 = h
                 .wrapping_add(s1)
@@ -134,7 +137,7 @@ impl Sha256 {
                 .wrapping_add(K[i])
                 .wrapping_add(w[i]);
 
-            let s0 = rotl32(a, 2) ^ rotl32(a, 13) ^ rotl32(a, 22);
+            let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
 
