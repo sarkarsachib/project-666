@@ -41,6 +41,7 @@ harness = false
 required-features = []
 
 [[bench]]
+name = "dht_bench"
 name = "network_bench"
 harness = false
 required-features = []
