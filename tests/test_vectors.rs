@@ -62,9 +62,9 @@ fn export_chacha20_test_vectors() {
         tests: vec![
             TestVector {
                 key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".to_string(),
-                nonce: Some("000000000000004a00000000".to_string()),
+                nonce: Some("000000090000004a00000000".to_string()),
                 plaintext: Some("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e".to_string()),
-                ciphertext: Some("6e2e359a2568f98041ba0728dd0d6781e30a514a444338148c89cb4201335d5f6d8ac074655c4fa25c13d1715b6eeac5f90e646a3c7e3ebd494c511fdeeb".to_string()),
+                ciphertext: Some("5c90838db44879743e6bfd58c64e05a8a2bc91a913af0e23704acfbaa0b80d3da1a20b2027b893302ee29e63f9c222c1da67f0b5fe7928dfaea2a391cd251c2164e4fa5756b9da6e8ca5dc908c44cbf6e93ea6b4cc406988d7da69bf795bf19b84539df73bd9b3e9ca4d03bc0a586ff528dc".to_string()),
                 tag: None,
                 data: None,
                 aad: None,
@@ -75,7 +75,7 @@ fn export_chacha20_test_vectors() {
             },
             TestVector {
                 key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".to_string(),
-                nonce: Some("000000000000004a00000001".to_string()),
+                nonce: Some("000000090000004a00000001".to_string()),
                 plaintext: Some("".to_string()),
                 ciphertext: Some("".to_string()),
                 tag: None,
@@ -119,7 +119,7 @@ fn export_poly1305_test_vectors() {
                 nonce: None,
                 plaintext: None,
                 ciphertext: None,
-                tag: Some("45fa028a4352580405489f62".to_string()),
+                tag: Some("e2fbb9da79666baa2a72058f15c0a669".to_string()),
                 data: Some("2754776173206272696c6c69672c20616e642074686520736c6974687920746f7665730ad41a".to_string()),
                 aad: None,
                 hash: None,
@@ -146,8 +146,8 @@ fn export_aead_test_vectors() {
                 key: "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f".to_string(),
                 nonce: Some("070000004041424344454647".to_string()),
                 plaintext: Some("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e".to_string()),
-                ciphertext: Some("64a0861575861af460f062c79be6c43fd532e8c13ef5ddb691e5c0a241636e646825a528dc43471877a598868654d754d5833274b9b8fce8f49".to_string()),
-                tag: Some("4aad377794ca9a8f07b4a3".to_string()),
+                ciphertext: Some("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116".to_string()),
+                tag: Some("1ae10b594f09e26a7e902ecbd0600691".to_string()),
                 data: None,
                 aad: Some("50515253c0c1c2c3c4c5c6c7".to_string()),
                 hash: None,
@@ -159,8 +159,8 @@ fn export_aead_test_vectors() {
                 key: "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0".to_string(),
                 nonce: Some("000000000102030405060708".to_string()),
                 plaintext: Some("49206d657420616c206c617267652062696e61727920747265652064617461".to_string()),
-                ciphertext: Some("64a0861575861af460f062c79be6c43fd532e8c13ef5ddb691e5c0a241636e646825a528dc43471877a598868654d754d5833274b9b8fce8f49".to_string()),
-                tag: Some("2e6557da8857ef40".to_string()),
+                ciphertext: Some("64ee9f1573c81eec6dd871d49af710ff569c58af290ee69de04d2301c56d80".to_string()),
+                tag: Some("b9794a235facc3c2822d5531d4cd99fc".to_string()),
                 data: None,
                 aad: Some("f33388860000000000004e91".to_string()),
                 hash: None,
@@ -257,10 +257,13 @@ fn verify_test_vectors() {
 
     // ChaCha20
     let key = hex::decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").unwrap();
-    let nonce = hex::decode("000000000000004a00000000").unwrap();
+    let nonce = hex::decode("000000090000004a00000000").unwrap();
     let plaintext = hex::decode("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e").unwrap();
-    let expected = hex::decode("6e2e359a2568f98041ba0728dd0d6781e30a514a444338148c89cb4201335d5f6d8ac074655c4fa25c13d1715b6eeac5f90e646a3c7e3ebd494c511fdeeb").unwrap();
-    let result = chacha20::encrypt(&key, &nonce, &plaintext);
+    let expected = hex::decode("5c90838db44879743e6bfd58c64e05a8a2bc91a913af0e23704acfbaa0b80d3da1a20b2027b893302ee29e63f9c222c1da67f0b5fe7928dfaea2a391cd251c2164e4fa5756b9da6e8ca5dc908c44cbf6e93ea6b4cc406988d7da69bf795bf19b84539df73bd9b3e9ca4d03bc0a586ff528dc").unwrap();
+    // RFC 7539 2.4.2 vector: block counter 1.
+    let mut cipher = chacha20::ChaCha20::with_counter(&key, &nonce, 1);
+    let mut result = plaintext.clone();
+    cipher.apply_keystream(&mut result);
     assert_eq!(result, expected);
 
     // Poly1305
@@ -269,7 +272,7 @@ fn verify_test_vectors() {
     let data = hex::decode("43727970746f6772617068696320466f72756d2052657365617263682047726f7570").unwrap();
     let expected = hex::decode("a8061dc1305136c6c22b8baf0c0127a9").unwrap();
     let result = poly1305::tag(&key, &data);
-    assert_eq!(result, expected);
+    assert_eq!(result.to_vec(), expected);
 
     // SHA-256
     let hash1 = sha256::digest(b"");

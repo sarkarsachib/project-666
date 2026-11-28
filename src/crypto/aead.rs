@@ -1,16 +1,17 @@
 //! ChaCha20-Poly1305 Authenticated Encryption with Associated Data (AEAD)
 //!
-//! Implementation of ChaCha20-Poly1305 AEAD as specified in RFC 7539.
-//! This combines ChaCha20 stream cipher with Poly1305 MAC for authenticated encryption.
+//! Implementation of the AEAD_CHACHA20_POLY1305 construction from RFC 8439
+//! section 2.8. A one-time Poly1305 key is taken from block 0 of the
+//! ChaCha20 keystream and the message is encrypted starting at block 1.
 
 use crate::constants::{KEY_SIZE, NONCE_SIZE, POLY1305_TAG_SIZE};
-use crate::crypto::chacha20::{ChaCha20, encrypt as chacha20_encrypt};
-use crate::crypto::poly1305::{Poly1305, tag as poly1305_tag};
+use crate::crypto::chacha20::ChaCha20;
+use crate::crypto::poly1305::Poly1305;
 use crate::crypto::utils::{constant_time_compare, u64_to_little_endian};
 use std::fmt;
 
 /// AEAD encryption/decryption errors
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AeadError {
     /// Invalid tag length
     InvalidTagLength,
@@ -32,7 +33,45 @@ impl fmt::Display for AeadError {
 
 impl std::error::Error for AeadError {}
 
-/// Encrypt data using ChaCha20-Poly1305 AEAD
+/// Derive the one-time Poly1305 key from block 0 of the ChaCha20 keystream.
+fn poly1305_key(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE]) -> [u8; 32] {
+    let cipher = ChaCha20::with_counter(key, nonce, 0);
+    let block = cipher.encrypt_block();
+    let mut poly_key = [0u8; 32];
+    poly_key.copy_from_slice(&block[..32]);
+    poly_key
+}
+
+/// Build the Poly1305 input for AEAD: AAD, pad, ciphertext, pad, lengths.
+fn build_mac_input(aad: &[u8], ciphertext: &[u8]) -> Vec<u8> {
+    let aad_pad = (16 - (aad.len() % 16)) % 16;
+    let ct_pad = (16 - (ciphertext.len() % 16)) % 16;
+
+    let mut input = Vec::with_capacity(aad.len() + aad_pad + ciphertext.len() + ct_pad + 16);
+    input.extend_from_slice(aad);
+    input.extend(std::iter::repeat(0u8).take(aad_pad));
+    input.extend_from_slice(ciphertext);
+    input.extend(std::iter::repeat(0u8).take(ct_pad));
+    input.extend_from_slice(&u64_to_little_endian(aad.len() as u64));
+    input.extend_from_slice(&u64_to_little_endian(ciphertext.len() as u64));
+    input
+}
+
+/// Compute the Poly1305 tag over AAD and ciphertext.
+fn compute_tag(
+    key: &[u8; KEY_SIZE],
+    nonce: &[u8; NONCE_SIZE],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> [u8; POLY1305_TAG_SIZE] {
+    let poly_key = poly1305_key(key, nonce);
+    let mut mac = Poly1305::new(&poly_key);
+    let input = build_mac_input(aad, ciphertext);
+    mac.update(&input);
+    mac.finalize()
+}
+
+/// Encrypt data using ChaCha20-Poly1305 AEAD.
 ///
 /// # Arguments
 ///
@@ -50,61 +89,21 @@ pub fn encrypt(
     aad: &[u8],
     plaintext: &[u8],
 ) -> (Vec<u8>, [u8; POLY1305_TAG_SIZE]) {
-    // Generate Poly1305 key from ChaCha20 with counter=0
-    let mut cipher = ChaCha20::new(key, nonce);
-    let mut poly_key = [0u8; 32];
-    let keystream = cipher.encrypt_block();
-    poly_key.copy_from_slice(&keystream[..32]);
+    // Encrypt with the counter starting at 1, as RFC 8439 requires.
+    let mut cipher = ChaCha20::with_counter(key, nonce, 1);
+    let mut ciphertext = plaintext.to_vec();
+    cipher.apply_keystream(&mut ciphertext);
 
-    // Encrypt plaintext with ChaCha20 (counter starts at 1)
-    cipher.counter = 1;
-    let ciphertext = chacha20_encrypt(key, nonce, plaintext);
-
-    // Compute Poly1305 tag over AAD || ciphertext || length encodings
-    let mut mac = Poly1305::new(&poly_key);
-    mac.update(aad);
-    mac.update(&ciphertext);
-
-    // Pad AAD to 16-byte boundary
-    let aad_pad = (16 - (aad.len() % 16)) % 16;
-    for _ in 0..aad_pad {
-        mac.update(&[0]);
-    }
-
-    // Pad ciphertext to 16-byte boundary
-    let ct_pad = (16 - (ciphertext.len() % 16)) % 16;
-    for _ in 0..ct_pad {
-        mac.update(&[0]);
-    }
-
-    // Append AAD length and ciphertext length (as 64-bit little-endian)
-    let aad_len = u64_to_little_endian(aad.len() as u64);
-    mac.update(&aad_len);
-    let ct_len = u64_to_little_endian(ciphertext.len() as u64);
-    mac.update(&ct_len);
-
-    let tag = mac.finalize();
-
+    let tag = compute_tag(key, nonce, aad, &ciphertext);
     (ciphertext, tag)
 }
 
-/// Decrypt data using ChaCha20-Poly1305 AEAD
-///
-/// # Arguments
-///
-/// * `key` - 256-bit key (32 bytes)
-/// * `nonce` - 96-bit nonce (12 bytes)
-/// * `aad` - Additional authenticated data (can be empty)
-/// * `ciphertext` - Data to decrypt
-/// * `tag` - Authentication tag (16 bytes)
-///
-/// # Returns
-///
-/// Decrypted plaintext if authentication succeeds
+/// Decrypt data using ChaCha20-Poly1305 AEAD.
 ///
 /// # Errors
 ///
-/// Returns `AeadError::AuthenticationFailed` if tag verification fails
+/// Returns `AeadError::AuthenticationFailed` when the tag does not match.
+/// The plaintext is never returned in that case.
 pub fn decrypt(
     key: &[u8; KEY_SIZE],
     nonce: &[u8; NONCE_SIZE],
@@ -112,45 +111,14 @@ pub fn decrypt(
     ciphertext: &[u8],
     tag: &[u8; POLY1305_TAG_SIZE],
 ) -> Result<Vec<u8>, AeadError> {
-    // Generate Poly1305 key from ChaCha20 with counter=0
-    let mut cipher = ChaCha20::new(key, nonce);
-    let mut poly_key = [0u8; 32];
-    let keystream = cipher.encrypt_block();
-    poly_key.copy_from_slice(&keystream[..32]);
-
-    // Compute Poly1305 tag over AAD || ciphertext || length encodings
-    let mut mac = Poly1305::new(&poly_key);
-    mac.update(aad);
-    mac.update(ciphertext);
-
-    // Pad AAD to 16-byte boundary
-    let aad_pad = (16 - (aad.len() % 16)) % 16;
-    for _ in 0..aad_pad {
-        mac.update(&[0]);
-    }
-
-    // Pad ciphertext to 16-byte boundary
-    let ct_pad = (16 - (ciphertext.len() % 16)) % 16;
-    for _ in 0..ct_pad {
-        mac.update(&[0]);
-    }
-
-    // Append AAD length and ciphertext length (as 64-bit little-endian)
-    let aad_len = u64_to_little_endian(aad.len() as u64);
-    mac.update(&aad_len);
-    let ct_len = u64_to_little_endian(ciphertext.len() as u64);
-    mac.update(&ct_len);
-
-    let computed_tag = mac.finalize();
-
-    // Constant-time tag comparison
-    if !constant_time_compare(tag, &computed_tag) {
+    let expected_tag = compute_tag(key, nonce, aad, ciphertext);
+    if !constant_time_compare(&expected_tag, tag) {
         return Err(AeadError::AuthenticationFailed);
     }
 
-    // Decrypt ciphertext with ChaCha20 (counter starts at 1)
-    let plaintext = chacha20_encrypt(key, nonce, ciphertext);
-
+    let mut cipher = ChaCha20::with_counter(key, nonce, 1);
+    let mut plaintext = ciphertext.to_vec();
+    cipher.apply_keystream(&mut plaintext);
     Ok(plaintext)
 }
 
@@ -161,52 +129,22 @@ pub struct AeadCipher {
 }
 
 impl AeadCipher {
-    /// Create a new AEAD cipher context
-    ///
-    /// # Arguments
-    ///
-    /// * `key` - 256-bit key (32 bytes)
-    /// * `nonce` - 96-bit nonce (12 bytes)
+    /// Create a new AEAD cipher context.
     pub fn new(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE]) -> Self {
-        let mut key_copy = [0u8; KEY_SIZE];
-        key_copy.copy_from_slice(key);
-
-        let mut nonce_copy = [0u8; NONCE_SIZE];
-        nonce_copy.copy_from_slice(nonce);
-
         AeadCipher {
-            key: key_copy,
-            nonce: nonce_copy,
+            key: *key,
+            nonce: *nonce,
         }
     }
 
-    /// Encrypt in place
-    ///
-    /// # Arguments
-    ///
-    /// * `aad` - Additional authenticated data
-    /// * `plaintext` - Data to encrypt (modified in place)
-    ///
-    /// # Returns
-    ///
-    /// 16-byte authentication tag
+    /// Encrypt in place, returning the authentication tag.
     pub fn encrypt_in_place(&self, aad: &[u8], plaintext: &mut [u8]) -> [u8; POLY1305_TAG_SIZE] {
         let (ciphertext, tag) = encrypt(&self.key, &self.nonce, aad, plaintext);
         plaintext.copy_from_slice(&ciphertext);
         tag
     }
 
-    /// Decrypt in place
-    ///
-    /// # Arguments
-    ///
-    /// * `aad` - Additional authenticated data
-    /// * `ciphertext` - Data to decrypt (modified in place)
-    /// * `tag` - Authentication tag
-    ///
-    /// # Returns
-    ///
-    /// Ok(()) if authentication succeeds, Err otherwise
+    /// Decrypt in place, verifying the tag first.
     pub fn decrypt_in_place(
         &self,
         aad: &[u8],
@@ -223,156 +161,154 @@ impl AeadCipher {
 mod tests {
     use super::*;
 
-    // RFC 7539 test vector 1
-    #[test]
-    fn test_rfc7539_vector_1() {
-        let key = hex::decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f").unwrap();
-        let key: [u8; 32] = key.try_into().unwrap();
-        let nonce = hex::decode("070000004041424344454647").unwrap();
-        let nonce: [u8; 12] = nonce.try_into().unwrap();
-        let aad = hex::decode("50515253c0c1c2c3c4c5c6c7").unwrap();
-        let plaintext = hex::decode("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e").unwrap();
-        let expected_ciphertext = hex::decode("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116").unwrap();
-        let expected_tag = hex::decode("4aad377794ca9a8f07b4a3").unwrap();
+    fn hex_decode(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
 
-        let (ciphertext, tag) = encrypt(&key, &nonce, &aad, &plaintext);
+    fn hex_encode(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{:02x}", x)).collect()
+    }
+
+    // RFC 8439 section 2.8.2
+    #[test]
+    fn test_rfc8439_aead_encrypt() {
+        let key: [u8; 32] =
+            hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+                .try_into()
+                .unwrap();
+        let nonce: [u8; 12] = hex_decode("070000004041424344454647").try_into().unwrap();
+        let aad = hex_decode("50515253c0c1c2c3c4c5c6c7");
+        let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+
+        let expected_ciphertext = hex_decode(
+            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6\
+             3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
+             92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc\
+             3ff4def08e4b7a9de576d26586cec64b6116",
+        );
+
+        let (ciphertext, tag) = encrypt(&key, &nonce, &aad, plaintext);
         assert_eq!(ciphertext, expected_ciphertext);
-        assert_eq!(tag, expected_tag);
+        assert_eq!(hex_encode(&tag), "1ae10b594f09e26a7e902ecbd0600691");
 
-        // Test decryption
         let decrypted = decrypt(&key, &nonce, &aad, &ciphertext, &tag).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted, plaintext.to_vec());
     }
 
-    // RFC 7539 test vector 2
+    // RFC 8439 appendix A.5
     #[test]
-    fn test_rfc7539_vector_2() {
-        let key = hex::decode("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0").unwrap();
-        let key: [u8; 32] = key.try_into().unwrap();
-        let nonce = hex::decode("000000000102030405060708").unwrap();
-        let nonce: [u8; 12] = nonce.try_into().unwrap();
-        let aad = hex::decode("f33388860000000000004e91").unwrap();
-        let plaintext = hex::decode("49206d657420616c206c617267652062696e61727920747265652064617461").unwrap();
-        let expected_ciphertext = hex::decode("64a0861575861af460f062c79be6c43fd532e8c13ef5ddb691e5c0a241636e646825a528dc43471877a598868654d754d5833274b9b8fce8f49").unwrap();
-        let expected_tag = hex::decode("2e6557da8857ef40").unwrap();
+    fn test_rfc8439_aead_decrypt_vector() {
+        let key: [u8; 32] =
+            hex_decode("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0")
+                .try_into()
+                .unwrap();
+        let nonce: [u8; 12] = hex_decode("000000000102030405060708").try_into().unwrap();
+        let aad = hex_decode("f33388860000000000004e91");
+        let ciphertext = hex_decode(
+            "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2\
+             4c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf\
+             332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c855\
+             9797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4\
+             b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523e\
+             af4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a\
+             0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a10\
+             49e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29\
+             a6ad5cb4022b02709b",
+        );
+        let tag: [u8; 16] = hex_decode("eead9d67890cbb22392336fea1851f38")
+            .try_into()
+            .unwrap();
 
-        let (ciphertext, tag) = encrypt(&key, &nonce, &aad, &plaintext);
-        assert_eq!(ciphertext, expected_ciphertext);
-        assert_eq!(tag, expected_tag);
-
-        // Test decryption
-        let decrypted = decrypt(&key, &nonce, &aad, &ciphertext, &tag).unwrap();
-        assert_eq!(decrypted, plaintext);
+        let plaintext = decrypt(&key, &nonce, &aad, &ciphertext, &tag).unwrap();
+        assert_eq!(
+            hex_encode(&plaintext),
+            "496e7465726e65742d4472616674732061726520647261667420646f63756d656e74732076616c696420666f722061206d6178696d756d206f6620736978206d6f6e74687320616e64206d617920626520757064617465642c207265706c616365642c206f72206f62736f6c65746564206279206f7468657220646f63756d656e747320617420616e792074696d652e20497420697320696e617070726f70726961746520746f2075736520496e7465726e65742d447261667473206173207265666572656e6365206d6174657269616c206f7220746f2063697465207468656d206f74686572207468616e206173202fe2809c776f726b20696e2070726f67726573732e2fe2809d"
+        );
     }
 
-    // Test empty AAD
     #[test]
-    fn test_empty_aad() {
+    fn test_round_trip_various_lengths() {
+        let key = [3u8; 32];
+        let nonce = [4u8; 12];
+        for aad_len in [0usize, 1, 15, 16, 17, 33] {
+            for msg_len in [0usize, 1, 15, 16, 17, 63, 64, 65, 200] {
+                let aad = vec![0xaa; aad_len];
+                let plaintext = vec![0x55; msg_len];
+                let (ct, tag) = encrypt(&key, &nonce, &aad, &plaintext);
+                assert_eq!(ct.len(), plaintext.len());
+                let pt = decrypt(&key, &nonce, &aad, &ct, &tag).unwrap();
+                assert_eq!(pt, plaintext);
+            }
+        }
+    }
+
+    #[test]
+    fn test_tampered_ciphertext_fails() {
         let key = [0u8; 32];
         let nonce = [0u8; 12];
-        let aad = b"";
-        let plaintext = b"Hello, World!";
-
-        let (ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-        let decrypted = decrypt(&key, &nonce, aad, &ciphertext, &tag).unwrap();
-
-        assert_eq!(decrypted, plaintext);
-    }
-
-    // Test empty plaintext
-    #[test]
-    fn test_empty_plaintext() {
-        let key = [0u8; 32];
-        let nonce = [0u8; 12];
-        let aad = b"Additional data";
-        let plaintext = b"";
-
-        let (ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-        assert_eq!(ciphertext, vec![]);
-
-        let decrypted = decrypt(&key, &nonce, aad, &ciphertext, &tag).unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    // Test tag verification failure
-    #[test]
-    fn test_tag_verification_failure() {
-        let key = [0u8; 32];
-        let nonce = [0u8; 12];
-        let aad = b"";
-        let plaintext = b"Hello, World!";
-
-        let (ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-
-        // Corrupt the tag
-        let mut corrupted_tag = tag;
-        corrupted_tag[0] ^= 0x01;
-
-        let result = decrypt(&key, &nonce, aad, &ciphertext, &corrupted_tag);
-        assert_eq!(result, Err(AeadError::AuthenticationFailed));
-    }
-
-    // Test ciphertext corruption
-    #[test]
-    fn test_ciphertext_corruption() {
-        let key = [0u8; 32];
-        let nonce = [0u8; 12];
-        let aad = b"";
-        let plaintext = b"Hello, World!";
+        let aad = b"aad";
+        let plaintext = b"secret payload";
 
         let (mut ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-
-        // Corrupt the ciphertext
         ciphertext[0] ^= 0x01;
 
-        let result = decrypt(&key, &nonce, aad, &ciphertext, &tag);
-        assert_eq!(result, Err(AeadError::AuthenticationFailed));
+        assert_eq!(
+            decrypt(&key, &nonce, aad, &ciphertext, &tag),
+            Err(AeadError::AuthenticationFailed)
+        );
     }
 
-    // Test AAD corruption
     #[test]
-    fn test_aad_corruption() {
+    fn test_tampered_tag_fails() {
+        let key = [0u8; 32];
+        let nonce = [0u8; 12];
+        let (ciphertext, mut tag) = encrypt(&key, &nonce, &[], b"payload");
+        tag[0] ^= 0x80;
+        assert_eq!(
+            decrypt(&key, &nonce, &[], &ciphertext, &tag),
+            Err(AeadError::AuthenticationFailed)
+        );
+    }
+
+    #[test]
+    fn test_tampered_aad_fails() {
         let key = [0u8; 32];
         let nonce = [0u8; 12];
         let aad = b"Additional data";
-        let plaintext = b"Hello, World!";
+        let (ciphertext, tag) = encrypt(&key, &nonce, aad, b"Hello, World!");
 
-        let (ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-
-        let corrupted_aad = b"Additional datX";
-
-        let result = decrypt(&key, &nonce, corrupted_aad, &ciphertext, &tag);
-        assert_eq!(result, Err(AeadError::AuthenticationFailed));
+        assert_eq!(
+            decrypt(&key, &nonce, b"Additional datX", &ciphertext, &tag),
+            Err(AeadError::AuthenticationFailed)
+        );
     }
 
-    // Test round trip
     #[test]
-    fn test_round_trip() {
+    fn test_wrong_key_fails() {
         let key = [0u8; 32];
+        let wrong = [1u8; 32];
         let nonce = [0u8; 12];
-        let aad = b"Additional authenticated data";
-        let plaintext = b"This is a test message for ChaCha20-Poly1305 AEAD";
-
-        let (ciphertext, tag) = encrypt(&key, &nonce, aad, plaintext);
-        let decrypted = decrypt(&key, &nonce, aad, &ciphertext, &tag).unwrap();
-
-        assert_eq!(decrypted, plaintext);
+        let (ciphertext, tag) = encrypt(&key, &nonce, &[], b"payload");
+        assert_eq!(
+            decrypt(&wrong, &nonce, &[], &ciphertext, &tag),
+            Err(AeadError::AuthenticationFailed)
+        );
     }
 
-    // Test AeadCipher in-place operations
     #[test]
-    fn test_aead_cipher_in_place() {
-        let key = [0u8; 32];
-        let nonce = [0u8; 12];
+    fn test_in_place_operations() {
+        let key = [9u8; 32];
+        let nonce = [8u8; 12];
         let aad = b"AAD";
         let mut data = b"Plaintext data".to_vec();
 
         let cipher = AeadCipher::new(&key, &nonce);
         let tag = cipher.encrypt_in_place(aad, &mut data);
 
-        let mut decrypted = data.clone();
-        cipher.decrypt_in_place(aad, &mut decrypted, &tag).unwrap();
-
-        assert_eq!(decrypted.as_slice(), b"Plaintext data");
+        cipher.decrypt_in_place(aad, &mut data, &tag).unwrap();
+        assert_eq!(data.as_slice(), b"Plaintext data");
     }
 }

@@ -135,3 +135,5 @@ bench_results/
 
 # Future: Test vectors (keep in version control, but allow local overrides)
 /test_vectors/local/
+.harness/
+/target/

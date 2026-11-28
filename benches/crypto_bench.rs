@@ -5,7 +5,7 @@
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId, Throughput};
 use project_666::{
-    aead, chacha20, constants, ed25519, kdf, poly1305, sha256, x25519,
+    aead, argon2, chacha20, constants, ed25519, kdf, poly1305, sha256, x25519,
 };
 
 fn benchmark_chacha20(c: &mut Criterion) {
@@ -215,21 +215,21 @@ fn benchmark_kdf(c: &mut Criterion) {
 fn benchmark_utils(c: &mut Criterion) {
     let mut group = c.benchmark_group("utils");
 
-    group.bench_function("constant_time_compare", |b| {
+    group.bench_function("constant_time_compare", |bench| {
         let a = [1u8; 32];
         let b = [1u8; 32];
 
-        b.iter(|| {
+        bench.iter(|| {
             let result = project_666::utils::constant_time_compare(black_box(&a), black_box(&b));
             black_box(result)
         });
     });
 
-    group.bench_function("constant_time_select", |b| {
+    group.bench_function("constant_time_select", |bench| {
         let a = [1u8; 32];
         let b = [2u8; 32];
 
-        b.iter(|| {
+        bench.iter(|| {
             let result = project_666::utils::constant_time_select(black_box(true), black_box(&a), black_box(&b));
             black_box(result)
         });
@@ -240,7 +240,7 @@ fn benchmark_utils(c: &mut Criterion) {
 
         b.iter(|| {
             project_666::utils::zeroise(black_box(&mut data));
-            black_box(&data)
+            black_box(data)
         });
     });
 
